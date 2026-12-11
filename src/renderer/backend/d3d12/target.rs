@@ -11,11 +11,12 @@ use windows::Win32::Graphics::Direct3D12::{
     ID3D12GraphicsCommandList, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+    DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGISwapChain3,
+    DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGISwapChain3,
 };
 use windows::core::Interface;
 
@@ -61,7 +62,13 @@ impl D3D12Target {
         options: TargetOptions,
     ) -> RenderResult<Self> {
         validate_size(options.size.0, options.size.1)?;
-        let swap_chain = create_swap_chain(&device, hwnd, options.size, options.present_mode)?;
+        let swap_chain = create_swap_chain(
+            &device,
+            hwnd,
+            options.size,
+            options.present_mode,
+            options.premultiplied_alpha,
+        )?;
         let rtv_heap = unsafe {
             device
                 .inner
@@ -272,7 +279,11 @@ impl D3D12TargetInner {
             PresentMode::Vsync => 1,
             PresentMode::Immediate => 0,
         };
-        unsafe { self.swap_chain.Present(sync_interval, DXGI_PRESENT(0)).ok() }.map_err(
+        let present_flags = match self.present_mode {
+            PresentMode::Vsync => DXGI_PRESENT(0),
+            PresentMode::Immediate => DXGI_PRESENT_ALLOW_TEARING,
+        };
+        unsafe { self.swap_chain.Present(sync_interval, present_flags).ok() }.map_err(
             |source| RenderError::Windows {
                 operation: "IDXGISwapChain3::Present",
                 source,
@@ -331,6 +342,7 @@ fn create_swap_chain(
     hwnd: HWND,
     size: (u32, u32),
     present_mode: PresentMode,
+    premultiplied_alpha: bool,
 ) -> RenderResult<IDXGISwapChain3> {
     let mut flags: u32 = 0;
     if present_mode == PresentMode::Immediate {
@@ -349,7 +361,11 @@ fn create_swap_chain(
         BufferCount: BUFFER_COUNT,
         Scaling: DXGI_SCALING_STRETCH,
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-        AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+        AlphaMode: if premultiplied_alpha {
+            DXGI_ALPHA_MODE_PREMULTIPLIED
+        } else {
+            DXGI_ALPHA_MODE_IGNORE
+        },
         Flags: flags,
     };
     let chain = unsafe {

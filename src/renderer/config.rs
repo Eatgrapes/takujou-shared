@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 /// GPU adapter selection policy.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum AdapterPreference {
@@ -27,10 +25,6 @@ pub struct RendererOptions {
     pub adapter_preference: AdapterPreference,
     /// Enables the D3D12 debug layer when it is installed.
     pub enable_debug_layer: bool,
-    /// Number of frame contexts retained by each target.
-    pub frames_in_flight: u32,
-    /// Maximum time a submission may make no fence progress before it is reported as stalled.
-    pub submission_stall_timeout: Duration,
 }
 
 impl Default for RendererOptions {
@@ -38,8 +32,6 @@ impl Default for RendererOptions {
         Self {
             adapter_preference: AdapterPreference::HighPerformance,
             enable_debug_layer: cfg!(debug_assertions),
-            frames_in_flight: 2,
-            submission_stall_timeout: Duration::from_secs(3),
         }
     }
 }

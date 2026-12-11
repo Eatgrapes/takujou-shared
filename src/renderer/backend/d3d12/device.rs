@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
@@ -10,9 +9,11 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_FLAGS,
-    DXGI_ERROR_NOT_FOUND, IDXGIAdapter1, IDXGIFactory4,
+    DXGI_ERROR_NOT_FOUND, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory4,
+    IDXGIFactory6,
 };
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+use windows::core::Interface;
 
 use crate::renderer::config::RendererOptions;
 use crate::renderer::core::DrawCommand;
@@ -33,16 +34,10 @@ pub(crate) struct D3D12DeviceInner {
     pub(crate) fence: ID3D12Fence,
     pub(crate) _memory: MemoryAllocator,
     next_fence: std::sync::atomic::AtomicU64,
-    _submission_stall_timeout: Duration,
 }
 
 impl D3D12Device {
     pub(crate) fn new(options: RendererOptions) -> RenderResult<Self> {
-        if options.frames_in_flight == 0 {
-            return Err(RenderError::InvalidState(
-                "frames_in_flight must be non-zero",
-            ));
-        }
         if options.enable_debug_layer {
             enable_debug_layer();
         }
@@ -80,7 +75,6 @@ impl D3D12Device {
                 fence,
                 _memory: memory,
                 next_fence: std::sync::atomic::AtomicU64::new(0),
-                _submission_stall_timeout: options.submission_stall_timeout,
             }),
         })
     }
@@ -187,8 +181,20 @@ fn select_device(
     preference: crate::renderer::config::AdapterPreference,
 ) -> RenderResult<(ID3D12Device, String)> {
     let mut errors = Vec::new();
+    let factory6 = factory.cast::<IDXGIFactory6>().ok();
     for index in 0.. {
-        let adapter = match unsafe { factory.EnumAdapters1(index) } {
+        let adapter_result = match preference {
+            crate::renderer::config::AdapterPreference::HighPerformance => factory6
+                .as_ref()
+                .map(|factory| unsafe {
+                    factory.EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE)
+                })
+                .unwrap_or_else(|| unsafe { factory.EnumAdapters1(index) }),
+            crate::renderer::config::AdapterPreference::FirstHardware => unsafe {
+                factory.EnumAdapters1(index)
+            },
+        };
+        let adapter = match adapter_result {
             Ok(adapter) => adapter,
             Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
             Err(source) => {
