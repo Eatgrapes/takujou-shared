@@ -132,3 +132,13 @@ impl Default for Paint {
         }
     }
 }
+
+impl Paint {
+    /// Creates a solid source paint suitable for the renderer's opaque fast paths.
+    pub const fn solid(color: Color) -> Self {
+        Self {
+            color,
+            blend_mode: BlendMode::Source,
+        }
+    }
+}

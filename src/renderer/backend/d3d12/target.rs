@@ -1,7 +1,7 @@
 use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex};
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DESCRIPTOR_HEAP_DESC, D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
     D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0,
@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::Interface;
 
 use crate::renderer::config::{PresentMode, TargetOptions};
-use crate::renderer::core::{Color, DrawCommand};
+use crate::renderer::core::{BlendMode, DrawCommand};
 use crate::renderer::error::{RenderError, RenderResult};
 
 use super::device::{D3D12Device, D3D12Frame};
@@ -187,11 +187,24 @@ impl D3D12TargetInner {
             .get(index)
             .ok_or(RenderError::InvalidState("invalid back-buffer index"))?
             .rtv;
-        let mut color = Color::TRANSPARENT;
+        let mut clear = None;
+        let mut rectangles = Vec::new();
         for command in commands {
             match command {
-                DrawCommand::Clear(next) => color = *next,
-                DrawCommand::Rect { .. } => {}
+                DrawCommand::Clear(next) => clear = Some(*next),
+                DrawCommand::Rect { rect, paint } => {
+                    if paint.blend_mode != BlendMode::Source
+                        && !(paint.blend_mode == BlendMode::SourceOver && paint.color.alpha >= 1.0)
+                    {
+                        return Err(RenderError::UnsupportedFeature(
+                            "translucent rectangle blending requires the SkSL GPU pipeline",
+                        ));
+                    }
+                    let Some(rectangle) = clear_rect(*rect, self.size) else {
+                        continue;
+                    };
+                    rectangles.push((rectangle, paint.color));
+                }
                 DrawCommand::Line { .. } => {
                     return Err(RenderError::UnsupportedFeature(
                         "line pipelines are not initialized in this renderer build",
@@ -199,8 +212,16 @@ impl D3D12TargetInner {
                 }
             }
         }
-        let rgba = [color.red, color.green, color.blue, color.alpha];
-        unsafe { list.ClearRenderTargetView(rtv, &rgba, None) };
+        if let Some(color) = clear {
+            let rgba = [color.red, color.green, color.blue, color.alpha];
+            unsafe { list.ClearRenderTargetView(rtv, &rgba, None) };
+        }
+        for (rectangle, color) in rectangles {
+            let rgba = [color.red, color.green, color.blue, color.alpha];
+            unsafe {
+                list.ClearRenderTargetView(rtv, &rgba, Some(std::slice::from_ref(&rectangle)))
+            };
+        }
         Ok(())
     }
 
@@ -380,6 +401,19 @@ fn validate_size(width: u32, height: u32) -> RenderResult<()> {
         return Err(RenderError::InvalidSize { width, height });
     }
     Ok(())
+}
+
+fn clear_rect(rect: crate::renderer::core::Rect, size: (u32, u32)) -> Option<RECT> {
+    let left = rect.left.floor().clamp(0.0, size.0 as f32) as i32;
+    let top = rect.top.floor().clamp(0.0, size.1 as f32) as i32;
+    let right = rect.right.ceil().clamp(0.0, size.0 as f32) as i32;
+    let bottom = rect.bottom.ceil().clamp(0.0, size.1 as f32) as i32;
+    (left < right && top < bottom).then_some(RECT {
+        left,
+        top,
+        right,
+        bottom,
+    })
 }
 
 fn transition(
