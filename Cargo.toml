@@ -14,11 +14,21 @@ default = ["renderer"]
 renderer = ["dep:bytemuck", "dep:gpu-allocator"]
 
 [dependencies]
-bytemuck = { version = "1.23", features = ["derive"], optional = true }
-gpu-allocator = { version = "0.28", default-features = false, features = ["std", "d3d12"], optional = true }
 log = { version = "0.4", features = ["std"] }
 skia-safe = { version = "0.99.0", default-features = false, features = ["binary-cache", "jpeg", "pdf"] }
 thiserror = "2.0"
+
+[target.'cfg(target_os = "windows")'.dependencies.bytemuck]
+version = "1.23"
+features = ["derive"]
+optional = true
+
+[target.'cfg(target_os = "windows")'.dependencies.gpu-allocator]
+version = "0.28"
+default-features = false
+features = ["std", "d3d12"]
+optional = true
+
 [target.'cfg(target_os = "windows")'.dependencies.windows]
 version = "0.62.2"
 features = [
