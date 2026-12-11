@@ -2,6 +2,8 @@ use super::Frame;
 #[cfg(all(feature = "renderer", target_os = "windows"))]
 use crate::renderer::config::TargetOptions;
 use crate::renderer::error::RenderResult;
+#[cfg(all(feature = "renderer", target_os = "windows"))]
+use crate::renderer::surface::NativeSurface;
 
 #[cfg(all(feature = "renderer", target_os = "windows"))]
 use crate::renderer::backend::d3d12::{D3D12Device, D3D12Target};
@@ -16,11 +18,11 @@ impl WindowTarget {
     #[cfg(all(feature = "renderer", target_os = "windows"))]
     pub(crate) fn new(
         device: D3D12Device,
-        hwnd: windows::Win32::Foundation::HWND,
+        surface: NativeSurface,
         options: TargetOptions,
     ) -> RenderResult<Self> {
         Ok(Self {
-            backend: D3D12Target::new(device, hwnd, options)?,
+            backend: D3D12Target::new(device, surface, options)?,
         })
     }
 

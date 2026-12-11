@@ -10,6 +10,7 @@ mod effects;
 mod error;
 mod image;
 pub mod skia;
+mod surface;
 mod text;
 
 #[cfg(all(feature = "renderer", target_os = "windows"))]
@@ -21,4 +22,5 @@ pub use core::{BlendMode, Color, DrawCommand, Paint, Point, Rect, Size};
 pub use effects::{Blur, BlurQuality, SkslEffect};
 pub use error::{RenderError, RenderResult};
 pub use image::{ImageId, ImageSource};
+pub use surface::{NativeSurface, SURFACE_TAG_DCOMP_VISUAL, SURFACE_TAG_WIN32_HWND};
 pub use text::{FontId, TextRun};

@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
@@ -7,6 +8,7 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12CreateDevice, D3D12GetDebugInterface, ID3D12CommandAllocator, ID3D12CommandQueue,
     ID3D12Device, ID3D12Fence, ID3D12GraphicsCommandList,
 };
+use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice2, IDCompositionDevice};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_FLAGS,
     DXGI_ERROR_NOT_FOUND, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory4,
@@ -24,7 +26,7 @@ use super::target::D3D12TargetInner;
 
 #[derive(Clone)]
 pub(crate) struct D3D12Device {
-    pub(crate) inner: Arc<D3D12DeviceInner>,
+    pub(crate) inner: Rc<D3D12DeviceInner>,
 }
 
 pub(crate) struct D3D12DeviceInner {
@@ -32,6 +34,7 @@ pub(crate) struct D3D12DeviceInner {
     pub(crate) queue: ID3D12CommandQueue,
     pub(crate) factory: IDXGIFactory4,
     pub(crate) fence: ID3D12Fence,
+    pub(crate) composition: IDCompositionDevice,
     pub(crate) _memory: MemoryAllocator,
     next_fence: std::sync::atomic::AtomicU64,
 }
@@ -65,14 +68,20 @@ impl D3D12Device {
                 source,
             }
         })?;
+        let composition =
+            unsafe { DCompositionCreateDevice2(None) }.map_err(|source| RenderError::Windows {
+                operation: "DCompositionCreateDevice2",
+                source,
+            })?;
         let memory = MemoryAllocator::new(&device)?;
         log::info!("Takujou D3D12 renderer selected adapter: {adapter_name}");
         Ok(Self {
-            inner: Arc::new(D3D12DeviceInner {
+            inner: Rc::new(D3D12DeviceInner {
                 device,
                 queue,
                 factory,
                 fence,
+                composition,
                 _memory: memory,
                 next_fence: std::sync::atomic::AtomicU64::new(0),
             }),
@@ -255,7 +264,7 @@ fn enable_debug_layer() {
 }
 
 pub(crate) struct D3D12Frame {
-    pub(crate) target: Arc<std::sync::Mutex<D3D12TargetInner>>,
+    pub(crate) target: Rc<RefCell<D3D12TargetInner>>,
     pub(crate) device: D3D12Device,
     pub(crate) frame_index: usize,
     pub(crate) submitted: bool,
@@ -263,10 +272,7 @@ pub(crate) struct D3D12Frame {
 
 impl D3D12Frame {
     pub(crate) fn submit(mut self, commands: &[DrawCommand]) -> RenderResult<()> {
-        let mut target = self
-            .target
-            .lock()
-            .map_err(|_| RenderError::InvalidState("target lock poisoned"))?;
+        let mut target = self.target.borrow_mut();
         target.submit(&self.device, self.frame_index, commands)?;
         self.submitted = true;
         Ok(())
@@ -276,7 +282,7 @@ impl D3D12Frame {
 impl Drop for D3D12Frame {
     fn drop(&mut self) {
         if !self.submitted
-            && let Ok(mut target) = self.target.lock()
+            && let Ok(mut target) = self.target.try_borrow_mut()
         {
             target.abort_frame(self.frame_index);
         }

@@ -2,6 +2,8 @@
 use super::WindowTarget;
 use crate::renderer::config::RendererOptions;
 use crate::renderer::error::RenderResult;
+#[cfg(all(feature = "renderer", target_os = "windows"))]
+use crate::renderer::surface::NativeSurface;
 
 #[cfg(all(feature = "renderer", target_os = "windows"))]
 use crate::renderer::backend::d3d12::D3D12Device;
@@ -41,6 +43,19 @@ impl Renderer {
         hwnd: windows::Win32::Foundation::HWND,
         options: crate::renderer::config::TargetOptions,
     ) -> RenderResult<WindowTarget> {
-        WindowTarget::new(self.device.clone(), hwnd, options)
+        self.create_target(
+            NativeSurface::from_win32_hwnd(hwnd.0 as usize, None),
+            options,
+        )
+    }
+
+    /// Creates a target from an HWND or DirectComposition visual surface.
+    #[cfg(all(feature = "renderer", target_os = "windows"))]
+    pub fn create_target(
+        &self,
+        surface: NativeSurface,
+        options: crate::renderer::config::TargetOptions,
+    ) -> RenderResult<WindowTarget> {
+        WindowTarget::new(self.device.clone(), surface, options)
     }
 }

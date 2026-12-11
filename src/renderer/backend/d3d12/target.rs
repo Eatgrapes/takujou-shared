@@ -1,5 +1,8 @@
+use std::any::Any;
+use std::cell::RefCell;
+use std::ffi::c_void;
 use std::mem::ManuallyDrop;
-use std::sync::{Arc, Mutex};
+use std::rc::Rc;
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct3D12::{
@@ -10,6 +13,9 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_RESOURCE_TRANSITION_BARRIER, ID3D12CommandAllocator, ID3D12CommandList,
     ID3D12GraphicsCommandList, ID3D12Resource,
 };
+use windows::Win32::Graphics::DirectComposition::{
+    IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_R8G8B8A8_UNORM,
     DXGI_SAMPLE_DESC,
@@ -18,23 +24,25 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGISwapChain3,
 };
-use windows::core::Interface;
+use windows::core::{IUnknown, Interface};
 
 use crate::renderer::config::{PresentMode, TargetOptions};
 use crate::renderer::core::{BlendMode, DrawCommand};
 use crate::renderer::error::{RenderError, RenderResult};
+use crate::renderer::surface::{NativeSurface, SURFACE_TAG_DCOMP_VISUAL, SURFACE_TAG_WIN32_HWND};
 
 use super::device::{D3D12Device, D3D12Frame};
 
 const BUFFER_COUNT: u32 = 2;
 
 pub(crate) struct D3D12Target {
-    pub(crate) inner: Arc<Mutex<D3D12TargetInner>>,
+    pub(crate) inner: Rc<RefCell<D3D12TargetInner>>,
 }
 
 pub(crate) struct D3D12TargetInner {
     device: D3D12Device,
     swap_chain: IDXGISwapChain3,
+    _attachment: Attachment,
     buffers: Vec<BackBuffer>,
     frame_contexts: Vec<FrameContext>,
     rtv_heap: windows::Win32::Graphics::Direct3D12::ID3D12DescriptorHeap,
@@ -58,17 +66,19 @@ struct FrameContext {
 impl D3D12Target {
     pub(crate) fn new(
         device: D3D12Device,
-        hwnd: HWND,
+        surface: NativeSurface,
         options: TargetOptions,
     ) -> RenderResult<Self> {
         validate_size(options.size.0, options.size.1)?;
         let swap_chain = create_swap_chain(
             &device,
-            hwnd,
+            &surface,
             options.size,
             options.present_mode,
             options.premultiplied_alpha,
         )?;
+        let mut attachment = Attachment::new(&device, surface)?;
+        attachment.attach(&swap_chain)?;
         let rtv_heap = unsafe {
             device
                 .inner
@@ -102,9 +112,10 @@ impl D3D12Target {
             })
             .collect::<RenderResult<Vec<_>>>()?;
         Ok(Self {
-            inner: Arc::new(Mutex::new(D3D12TargetInner {
+            inner: Rc::new(RefCell::new(D3D12TargetInner {
                 device,
                 swap_chain,
+                _attachment: attachment,
                 buffers,
                 frame_contexts,
                 rtv_heap,
@@ -117,10 +128,7 @@ impl D3D12Target {
     }
 
     pub(crate) fn begin_frame(&self) -> RenderResult<D3D12Frame> {
-        let mut target = self
-            .inner
-            .lock()
-            .map_err(|_| RenderError::InvalidState("target lock poisoned"))?;
+        let mut target = self.inner.borrow_mut();
         target.device.check_health()?;
         if target.recording.is_some() {
             return Err(RenderError::InvalidState("a frame is already recording"));
@@ -162,7 +170,7 @@ impl D3D12Target {
         );
         target.recording = Some(index);
         Ok(D3D12Frame {
-            target: Arc::clone(&self.inner),
+            target: Rc::clone(&self.inner),
             device: target.device.clone(),
             frame_index: index,
             submitted: false,
@@ -170,12 +178,10 @@ impl D3D12Target {
     }
 
     pub(crate) fn resize(&mut self, width: u32, height: u32) -> RenderResult<()> {
-        let target = Arc::get_mut(&mut self.inner).ok_or(RenderError::InvalidState(
+        let target = Rc::get_mut(&mut self.inner).ok_or(RenderError::InvalidState(
             "cannot resize while a frame is alive",
         ))?;
-        let target = target
-            .get_mut()
-            .map_err(|_| RenderError::InvalidState("target lock poisoned"))?;
+        let target = target.get_mut();
         target.resize(width, height)
     }
 }
@@ -339,7 +345,7 @@ impl D3D12TargetInner {
 
 fn create_swap_chain(
     device: &D3D12Device,
-    hwnd: HWND,
+    surface: &NativeSurface,
     size: (u32, u32),
     present_mode: PresentMode,
     premultiplied_alpha: bool,
@@ -368,11 +374,25 @@ fn create_swap_chain(
         },
         Flags: flags,
     };
-    let chain = unsafe {
-        device
-            .inner
-            .factory
-            .CreateSwapChainForHwnd(&device.inner.queue, hwnd, &desc, None, None)
+    let chain = if surface.tag() == SURFACE_TAG_WIN32_HWND {
+        unsafe {
+            device.inner.factory.CreateSwapChainForHwnd(
+                &device.inner.queue,
+                HWND(surface.handle() as *mut _),
+                &desc,
+                None,
+                None,
+            )
+        }
+    } else if surface.tag() == SURFACE_TAG_DCOMP_VISUAL {
+        unsafe {
+            device
+                .inner
+                .factory
+                .CreateSwapChainForComposition(&device.inner.queue, &desc, None)
+        }
+    } else {
+        return Err(RenderError::InvalidState("unsupported native surface tag"));
     }
     .map_err(|source| RenderError::Windows {
         operation: "IDXGIFactory4::CreateSwapChainForHwnd",
@@ -382,6 +402,94 @@ fn create_swap_chain(
         operation: "IDXGISwapChain1::cast",
         source,
     })
+}
+
+struct Attachment {
+    visual: IDCompositionVisual,
+    root: Option<IDCompositionTarget>,
+    composition: IDCompositionDevice,
+    attached: bool,
+    _keepalive: Option<std::sync::Arc<dyn Any + Send + Sync>>,
+}
+
+impl Attachment {
+    fn new(device: &D3D12Device, surface: NativeSurface) -> RenderResult<Self> {
+        let (visual, root, composition) = if surface.tag() == SURFACE_TAG_DCOMP_VISUAL {
+            let visual = unsafe {
+                IDCompositionVisual::from_raw_borrowed(&(surface.handle() as *mut c_void)).cloned()
+            }
+            .ok_or(RenderError::InvalidState("composition visual is missing"))?;
+            let composition = unsafe {
+                IDCompositionDevice::from_raw_borrowed(&(surface.device() as *mut c_void)).cloned()
+            }
+            .ok_or(RenderError::InvalidState("composition device is missing"))?;
+            (visual, None, composition)
+        } else if surface.tag() == SURFACE_TAG_WIN32_HWND {
+            let root = unsafe {
+                device
+                    .inner
+                    .composition
+                    .CreateTargetForHwnd(HWND(surface.handle() as *mut _), true)
+            }
+            .map_err(|source| RenderError::Windows {
+                operation: "IDCompositionDevice::CreateTargetForHwnd",
+                source,
+            })?;
+            let visual = unsafe { device.inner.composition.CreateVisual() }.map_err(|source| {
+                RenderError::Windows {
+                    operation: "IDCompositionDevice::CreateVisual",
+                    source,
+                }
+            })?;
+            (visual, Some(root), device.inner.composition.clone())
+        } else {
+            return Err(RenderError::InvalidState("unsupported native surface tag"));
+        };
+        Ok(Self {
+            visual,
+            root,
+            composition,
+            attached: false,
+            _keepalive: surface.into_keepalive(),
+        })
+    }
+
+    fn attach(&mut self, swap_chain: &IDXGISwapChain3) -> RenderResult<()> {
+        self.attached = true;
+        let result = (|| unsafe {
+            self.visual.SetContent(swap_chain)?;
+            if let Some(root) = &self.root {
+                root.SetRoot(&self.visual)?;
+            }
+            self.composition.Commit()
+        })();
+        result.map_err(|source| RenderError::Windows {
+            operation: "DirectComposition attachment",
+            source,
+        })
+    }
+
+    fn detach(&mut self) {
+        if !std::mem::take(&mut self.attached) {
+            return;
+        }
+        let result = (|| unsafe {
+            if let Some(root) = &self.root {
+                root.SetRoot(None::<&IDCompositionVisual>)?;
+            }
+            self.visual.SetContent(None::<&IUnknown>)?;
+            self.composition.Commit()
+        })();
+        if let Err(error) = result {
+            log::warn!("DirectComposition detachment failed: {error}");
+        }
+    }
+}
+
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        self.detach();
+    }
 }
 
 fn create_back_buffers(
