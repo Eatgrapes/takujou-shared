@@ -1,6 +1,6 @@
 [package]
 name = "takujou-shared"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 authors = ["Eatgrapes"]
 description = "Shared Takujou libraries, including the native Windows D3D12 renderer"
